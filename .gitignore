@@ -1,0 +1,3 @@
+build/
+test/logs/
+.DS_Store
