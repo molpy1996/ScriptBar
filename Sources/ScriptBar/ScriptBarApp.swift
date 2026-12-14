@@ -58,7 +58,8 @@ final class AddDraft {
     var hovered: String?
 
     init() {
-        // First launch: start at login by default. After that, the checkbox decides.
+        // First launch only: start at login by default (Victor wants it always there).
+        // After that the checkbox decides; an existing choice is never overridden.
         let d = UserDefaults.standard
         if !d.bool(forKey: "loginItemDefaulted") {
             try? SMAppService.mainApp.register()
@@ -181,7 +182,8 @@ struct AgentRow: View {
             if hover {
                 HStack(spacing: 8) {
                     Button { store.runNow(agent) } label: { Image(systemName: "play.fill") }
-                        .help("Run now")
+                        .disabled(!agent.enabled || !agent.loaded)
+                        .help(agent.enabled && agent.loaded ? "Run now" : "Turn the agent on first")
                     Button { openLog() } label: { Image(systemName: "doc.text") }
                         .help("Open log")
                         .disabled(agent.stdoutPath == nil && agent.stderrPath == nil)
@@ -244,11 +246,12 @@ struct AgentRow: View {
     private func openLog() {
         let fm = FileManager.default
         // Prefer the error log when it has content, else stdout.
-        let candidates = [agent.stderrPath, agent.stdoutPath].compactMap { $0 }
+        let candidates = [agent.stderrPath, agent.stdoutPath].compactMap { $0 }.filter {
+            $0.hasPrefix("/") && Agent.isRegularFile(URL(fileURLWithPath: $0))
+        }
         let pick = candidates.first { ((try? fm.attributesOfItem(atPath: $0)[.size] as? Int) ?? 0) > 0 }
-            ?? agent.stdoutPath ?? agent.stderrPath
-        guard let path = pick else { return }
-        if !fm.fileExists(atPath: path) { fm.createFile(atPath: path, contents: nil) }
+            ?? candidates.first
+        guard let path = pick else { store.lastError = "No regular log file is available yet."; return }
         // Console.app follows the file live.
         NSWorkspace.shared.open([URL(fileURLWithPath: path)],
                                 withApplicationAt: URL(fileURLWithPath: "/System/Applications/Utilities/Console.app"),
