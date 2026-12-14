@@ -5,6 +5,7 @@ let agentPrefix = "com.victor."
 /// One of Victor's scripts, backed by a LaunchAgent plist labeled com.victor.*.
 struct Agent: Identifiable, Equatable {
     let label: String
+    let definition: Data
     let plistURL: URL
     let program: [String]
     let interval: Int?          // StartInterval, seconds
@@ -49,10 +50,29 @@ struct Agent: Identifiable, Equatable {
         return .waiting
     }
 
+    static func accepts(label: String, filename: String) -> Bool {
+        guard label.hasPrefix(agentPrefix), filename == "\(label).plist" else { return false }
+        let suffix = label.dropFirst(agentPrefix.count)
+        guard !suffix.isEmpty else { return false }
+        return suffix.utf8.allSatisfy {
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0)
+                || $0 == 45 || $0 == 46 || $0 == 95
+        }
+    }
+
+    static func isRegularFile(_ url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) else {
+            return false
+        }
+        return values.isRegularFile == true && values.isSymbolicLink == false
+    }
+
     static func load(from url: URL, enabled: Bool) -> Agent? {
-        guard let data = try? Data(contentsOf: url),
+        guard isRegularFile(url),
+              let data = try? Data(contentsOf: url),
               let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-              let label = dict["Label"] as? String else { return nil }
+              let label = dict["Label"] as? String,
+              accepts(label: label, filename: url.lastPathComponent) else { return nil }
         var program = dict["ProgramArguments"] as? [String] ?? []
         if program.isEmpty, let p = dict["Program"] as? String { program = [p] }
         let keepAlive: Bool = {
@@ -61,6 +81,7 @@ struct Agent: Identifiable, Equatable {
         }()
         return Agent(
             label: label,
+            definition: data,
             plistURL: url,
             program: program,
             interval: dict["StartInterval"] as? Int,

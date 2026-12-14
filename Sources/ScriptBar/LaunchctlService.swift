@@ -21,9 +21,11 @@ enum Launchctl {
     struct Entry { let pid: Int?; let lastExit: Int? }
 
     /// `launchctl list` → label: (pid, last exit status). One call for every job.
-    static func list() -> [String: Entry] {
+    static func list() -> [String: Entry]? {
+        let (status, output) = run(["list"])
+        guard status == 0 else { return nil }
         var out: [String: Entry] = [:]
-        for line in run(["list"]).output.split(separator: "\n").dropFirst() {
+        for line in output.split(separator: "\n").dropFirst() {
             let cols = line.split(separator: "\t", omittingEmptySubsequences: false)
             guard cols.count >= 3 else { continue }
             out[String(cols[2])] = Entry(pid: Int(cols[0]), lastExit: Int(cols[1]))

@@ -28,15 +28,16 @@ final class AgentStore {
     func refresh() {
         let fm = FileManager.default
         func scan(_ dir: URL, enabled: Bool) -> [Agent] {
+            guard isManagedDirectory(dir) else { return [] }
             let files = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
             return files
                 .filter { $0.lastPathComponent.hasPrefix(agentPrefix) && $0.pathExtension == "plist" }
                 .compactMap { Agent.load(from: $0, enabled: enabled) }
         }
-        let jobs = Launchctl.list()
+        let jobs = Launchctl.list() ?? [:]
         var found = scan(agentsDir, enabled: true) + scan(disabledDir, enabled: false)
         for i in found.indices {
-            if let e = jobs[found[i].label] {
+            if found[i].enabled, let e = jobs[found[i].label] {
                 found[i].loaded = true
                 found[i].pid = e.pid
                 found[i].lastExit = e.lastExit
@@ -52,39 +53,56 @@ final class AgentStore {
     // MARK: actions
 
     func setOn(_ agent: Agent, _ on: Bool) {
-        let fm = FileManager.default
         lastError = nil
+        let source = agent.enabled ? agentsDir : disabledDir
+        guard isCurrent(agent, in: source), let jobs = currentJobs() else { return }
+        defer { refresh() }
+
         if on {
             var plist = agent.plistURL
             if !agent.enabled {
-                let dest = agentsDir.appendingPathComponent(plist.lastPathComponent)
-                do { try fm.moveItem(at: plist, to: dest); plist = dest }
-                catch { lastError = "Move failed: \(error.localizedDescription)"; return }
+                guard jobs[agent.label] == nil else {
+                    lastError = "This label is already loaded. Resolve the duplicate before enabling."
+                    return
+                }
+                guard let dest = move(plist, to: agentsDir) else { return }
+                plist = dest
             }
-            if !agent.loaded {
+            if jobs[agent.label] == nil {
                 let (st, out) = Launchctl.bootstrap(plist)
-                if st != 0 { lastError = "\(agent.name): \(out.trimmingCharacters(in: .whitespacesAndNewlines))" }
+                if st != 0 {
+                    let failure = launchError(agent, out)
+                    if !agent.enabled, move(plist, to: disabledDir) == nil {
+                        lastError = failure + " Could not restore the disabled configuration."
+                    } else {
+                        lastError = failure
+                    }
+                }
             }
         } else {
-            if agent.loaded {
+            guard agent.enabled else { return }
+            if destination(for: agent.plistURL, in: disabledDir) == nil { return }
+            if jobs[agent.label] != nil {
                 let (st, out) = Launchctl.bootout(agent.label)
-                if st != 0 { lastError = "\(agent.name): \(out.trimmingCharacters(in: .whitespacesAndNewlines))" }
+                guard st == 0 else { lastError = launchError(agent, out); return }
             }
-            if agent.enabled {
-                try? fm.createDirectory(at: disabledDir, withIntermediateDirectories: true)
-                let dest = disabledDir.appendingPathComponent(agent.plistURL.lastPathComponent)
-                try? fm.removeItem(at: dest)
-                do { try fm.moveItem(at: agent.plistURL, to: dest) }
-                catch { lastError = "Move failed: \(error.localizedDescription)" }
-            }
+            _ = move(agent.plistURL, to: disabledDir)
         }
-        refresh()
     }
 
     func runNow(_ agent: Agent) {
-        if !agent.loaded { setOn(agent, true) }
+        lastError = nil
+        guard agent.enabled else {
+            lastError = "Turn this agent on before running it."
+            return
+        }
+        guard isCurrent(agent, in: agentsDir), let jobs = currentJobs() else { return }
+        guard jobs[agent.label] != nil else {
+            lastError = "This agent is not loaded. Turn it on before running it."
+            return
+        }
         let (st, out) = Launchctl.kickstart(agent.label)
-        lastError = st == 0 ? nil : "\(agent.name): \(out.trimmingCharacters(in: .whitespacesAndNewlines))"
+        if st != 0 { lastError = launchError(agent, out) }
         refresh()
     }
 
@@ -95,23 +113,35 @@ final class AgentStore {
             .replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression)
             .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
         guard !slug.isEmpty else { lastError = "Give it a name"; return }
+        guard (0...Int.max / 60).contains(intervalMinutes), Agent.isRegularFile(script) else {
+            lastError = "Choose a regular script file and a valid interval."
+            return
+        }
+        guard isManagedDirectory(agentsDir) else { lastError = "LaunchAgents is not a managed directory."; return }
         let label = agentPrefix + slug
+        guard let jobs = currentJobs() else { return }
+        guard jobs[label] == nil else { lastError = "This agent label is already loaded."; return }
         guard !(agents + archived).contains(where: { $0.label == label }) else {
             lastError = "\(slug) already exists" + (archived.contains { $0.label == label } ? " (archived)" : ""); return
         }
 
         let dir = script.deletingLastPathComponent()
         let logs = dir.appendingPathComponent("logs")
-        try? FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
-
         let program: [String]
         switch script.pathExtension.lowercased() {
         case "sh", "zsh": program = ["/bin/zsh", script.path]
         case "bash": program = ["/bin/bash", script.path]
         case "py": program = ["/usr/bin/env", "python3", script.path]
         case "js", "mjs": program = ["/usr/bin/env", "node", script.path]
-        default: program = [script.path]
+        default: lastError = "Choose a shell, Python or JavaScript script."; return
         }
+        do {
+            try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
+            let values = try logs.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard values.isDirectory == true, values.isSymbolicLink == false else {
+                lastError = "The log folder must be a regular directory."; return
+            }
+        } catch { lastError = "Could not prepare the log folder: \(error.localizedDescription)"; return }
 
         var dict: [String: Any] = [
             "Label": label,
@@ -127,7 +157,7 @@ final class AgentStore {
         let url = agentsDir.appendingPathComponent("\(label).plist")
         do {
             let data = try PropertyListSerialization.data(fromPropertyList: dict, format: .xml, options: 0)
-            try data.write(to: url)
+            try data.write(to: url, options: .withoutOverwriting)
         } catch { lastError = "Could not write plist: \(error.localizedDescription)"; return }
 
         let (st, out) = Launchctl.bootstrap(url)
@@ -137,38 +167,99 @@ final class AgentStore {
 
     // MARK: archive
 
-    /// Stops the agent and moves its plist to LaunchAgents/archived/. The script file is untouched.
     func archive(_ agent: Agent) {
         lastError = nil
-        if agent.loaded {
+        let source = agent.enabled ? agentsDir : disabledDir
+        guard isCurrent(agent, in: source),
+              destination(for: agent.plistURL, in: archivedDir) != nil,
+              let jobs = currentJobs() else { return }
+        defer { refresh() }
+        if agent.enabled, jobs[agent.label] != nil {
             let (st, out) = Launchctl.bootout(agent.label)
-            if st != 0 { lastError = "\(agent.name): \(out.trimmingCharacters(in: .whitespacesAndNewlines))"; refresh(); return }
+            guard st == 0 else { lastError = launchError(agent, out); return }
         }
-        move(agent.plistURL, to: archivedDir)
-        refresh()
+        _ = move(agent.plistURL, to: archivedDir)
     }
 
-    /// Brings an archived agent back, switched off.
     func restore(_ agent: Agent) {
         lastError = nil
-        move(agent.plistURL, to: disabledDir)
+        guard isCurrent(agent, in: archivedDir) else { return }
+        _ = move(agent.plistURL, to: disabledDir)
         refresh()
     }
 
-    /// Removes the archived plist for good. Never deletes the script itself.
     func deleteForever(_ agent: Agent) {
         lastError = nil
+        guard isCurrent(agent, in: archivedDir) else { return }
         do { try FileManager.default.removeItem(at: agent.plistURL) }
         catch { lastError = "Delete failed: \(error.localizedDescription)" }
         refresh()
     }
 
-    private func move(_ file: URL, to dir: URL) {
+    private func currentJobs() -> [String: Launchctl.Entry]? {
+        guard let jobs = Launchctl.list() else {
+            lastError = "Could not verify launchd status. No action was taken."
+            return nil
+        }
+        return jobs
+    }
+
+    private func launchError(_ agent: Agent, _ output: String) -> String {
+        "\(agent.name): \(output.trimmingCharacters(in: .whitespacesAndNewlines))"
+    }
+
+    private func isManagedDirectory(_ directory: URL) -> Bool {
+        let managed = [agentsDir, disabledDir, archivedDir]
+        guard managed.contains(where: { $0.standardizedFileURL.path == directory.standardizedFileURL.path }) else {
+            return false
+        }
+        return [agentsDir, directory].allSatisfy {
+            guard let v = try? $0.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else { return false }
+            return v.isDirectory == true && v.isSymbolicLink == false
+        }
+    }
+
+    private func isCurrent(_ agent: Agent, in directory: URL) -> Bool {
+        guard isManagedDirectory(directory),
+              agent.plistURL.deletingLastPathComponent().standardizedFileURL.path == directory.standardizedFileURL.path,
+              let current = Agent.load(from: agent.plistURL, enabled: agent.enabled),
+              current.label == agent.label, current.definition == agent.definition else {
+            lastError = "The agent configuration changed or is not managed by ScriptBar. Review it and try again."
+            return false
+        }
+        return true
+    }
+
+    private func destination(for file: URL, in directory: URL) -> URL? {
         let fm = FileManager.default
-        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        let dest = dir.appendingPathComponent(file.lastPathComponent)
-        try? fm.removeItem(at: dest)
-        do { try fm.moveItem(at: file, to: dest) }
-        catch { lastError = "Move failed: \(error.localizedDescription)" }
+        do {
+            guard isManagedDirectory(agentsDir) else { throw CocoaError(.fileWriteInvalidFileName) }
+            if !isManagedDirectory(directory) {
+                try fm.createDirectory(at: directory, withIntermediateDirectories: false)
+            }
+            guard isManagedDirectory(directory) else { throw CocoaError(.fileWriteInvalidFileName) }
+            let dest = directory.appendingPathComponent(file.lastPathComponent)
+            guard !fm.fileExists(atPath: dest.path),
+                  (try? fm.destinationOfSymbolicLink(atPath: dest.path)) == nil else {
+                lastError = "A configuration already exists at the destination. Nothing was replaced."
+                return nil
+            }
+            return dest
+        } catch {
+            lastError = "Could not prepare the destination: \(error.localizedDescription)"
+            return nil
+        }
+    }
+
+    @discardableResult
+    private func move(_ file: URL, to directory: URL) -> URL? {
+        guard let dest = destination(for: file, in: directory) else { return nil }
+        do {
+            try FileManager.default.moveItem(at: file, to: dest)
+            return dest
+        } catch {
+            lastError = "Move failed: \(error.localizedDescription)"
+            return nil
+        }
     }
 }
