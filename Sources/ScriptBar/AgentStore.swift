@@ -97,8 +97,12 @@ final class AgentStore {
             return
         }
         guard isCurrent(agent, in: agentsDir), let jobs = currentJobs() else { return }
-        guard jobs[agent.label] != nil else {
+        guard let job = jobs[agent.label] else {
             lastError = "This agent is not loaded. Turn it on before running it."
+            return
+        }
+        guard job.pid == nil else {
+            lastError = "This agent is already running."
             return
         }
         let (st, out) = Launchctl.kickstart(agent.label)

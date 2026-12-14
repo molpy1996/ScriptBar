@@ -35,5 +35,5 @@ enum Launchctl {
 
     static func bootstrap(_ plist: URL) -> (Int32, String) { run(["bootstrap", domain, plist.path]) }
     static func bootout(_ label: String) -> (Int32, String) { run(["bootout", "\(domain)/\(label)"]) }
-    static func kickstart(_ label: String) -> (Int32, String) { run(["kickstart", "-k", "\(domain)/\(label)"]) }
+    static func kickstart(_ label: String) -> (Int32, String) { run(["kickstart", "\(domain)/\(label)"]) }
 }

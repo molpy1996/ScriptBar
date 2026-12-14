@@ -10,7 +10,7 @@ A macOS menu bar app to see and control my scheduled scripts: every LaunchAgent 
 
 ## Trust boundary
 
-ScriptBar manages only regular plist files in its own LaunchAgents folders whose filename matches their `com.victor.*` label. Use LaunchAgents and scripts you trust: enabling a job allows macOS to run its configured program as your user. This app is not a script sandbox and does not defend against another process already acting as the same user. Run Now never turns an off job back on. An existing configuration is not replaced when a move or creation collides.
+ScriptBar manages only regular plist files in its own LaunchAgents folders whose filename matches their `com.victor.*` label. Use LaunchAgents and scripts you trust: enabling a job allows macOS to run its configured program as your user. This app is not a script sandbox and does not defend against another process already acting as the same user. Run Now neither enables a disabled job nor restarts a running job. An existing configuration is not replaced when a move or creation collides.
 
 ## Build
 
