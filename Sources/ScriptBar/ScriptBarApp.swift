@@ -58,7 +58,13 @@ final class AddDraft {
     var hovered: String?
 
     init() {
-        // Read existing registration without changing it.
+        // First launch only: start at login by default (Victor wants it always there).
+        // After that the checkbox decides; an existing choice is never overridden.
+        let d = UserDefaults.standard
+        if !d.bool(forKey: "loginItemDefaulted") {
+            try? SMAppService.mainApp.register()
+            d.set(true, forKey: "loginItemDefaulted")
+        }
         loginItem = SMAppService.mainApp.status == .enabled
     }
 

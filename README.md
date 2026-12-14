@@ -6,7 +6,7 @@ A macOS menu bar app to see and control my scheduled scripts: every LaunchAgent 
 - On hover: run now, open the log (in Console), show in Finder, archive
 - **Off** moves the plist to `~/Library/LaunchAgents/disabled/`; **Archive** (2 clicks) stops it and moves it to `archived/`, where it can be restored or deleted for good (2 clicks, the script file is always kept)
 - **Add script…** writes `com.victor.<name>.plist` for a `.sh`, `.py` or `.js` file (logs in `<script dir>/logs/`)
-- Open at login is opt-in. Existing macOS login registrations are preserved.
+- Open at login: turned on at first launch, then the checkbox decides (an existing choice is never overridden).
 
 ## Trust boundary
 
